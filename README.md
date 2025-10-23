@@ -1,73 +1,94 @@
-# FastAPI MCP Server (Python)
+1. Run the Server Locally
+▶️ Start a PowerShell terminal
+cd "C:\path\to\your\project"
 
-A minimal MCP-compatible server over HTTP using FastAPI. It handles JSON responses (no SSE streaming) and exposes a single tool `get-weather` similar to the Node server.
-
-## Features
-- Implements basic MCP JSON-RPC methods over HTTP:
-  - `initialize`
-  - `tools/list`
-  - `tools/call`
-- Stateless (single in-memory session) with `mcp-session-id` header on initialize.
-- Weather tool uses Open‑Meteo APIs.
-
-## Setup
-```
-cd python-fastapi-mcp
+🧱 (Optional) Create and activate a virtual environment
 python -m venv .venv
-. .venv/Scripts/activate   # Windows
-# or: source .venv/bin/activate
-pip install -r requirements.txt
-```
+.\.venv\Scripts\Activate.ps1
 
-## Run
-```
-uvicorn app:app --host 0.0.0.0 --port 8000
-```
+📦 Install dependencies
+pip install fastapi "uvicorn[standard]" httpx
 
-## Test (curl)
-1) Initialize session
-```
-curl -i -X POST http://localhost:8000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{
-    "jsonrpc":"2.0",
-    "id":1,
-    "method":"initialize",
-    "params":{
-      "protocolVersion":"2025-03-26",
-      "capabilities":{},
-      "clientInfo":{"name":"curl","version":"0.1"}
-    }
-  }'
-```
-Copy the `mcp-session-id` header from the response.
+🏃 Run the server
+uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 
-2) List tools
-```
-curl -i -X POST http://localhost:8000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Mcp-Session-Id: <SESSION_ID>" \
-  -H "Mcp-Protocol-Version: 2025-03-26" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-```
 
-3) Call tool
-```
-curl -i -X POST http://localhost:8000/mcp \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "Mcp-Session-Id: <SESSION_ID>" \
-  -H "Mcp-Protocol-Version: 2025-03-26" \
-  -d '{
-    "jsonrpc":"2.0",
-    "id":3,
-    "method":"tools/call",
-    "params":{"name":"get-weather","arguments":{"city":"London"}}
-  }'
-```
+✅ Expected output:
 
-## Notes
-- This server returns JSON responses only (no SSE). That’s compatible with clients that support JSON responses in MCP Streamable HTTP.
-- For production, consider persisting sessions or implementing more of the Streamable HTTP spec.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+
+🧩 2. Test the MCP Endpoint
+
+Open a second PowerShell window to send requests.
+
+🔹 Health Check
+curl http://127.0.0.1:8000/
+
+
+✅ Response:
+
+{"status": "ok"}
+
+🔹 Initialize Session
+
+This creates a new MCP session and returns a session ID in the headers.
+
+$initBody = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+$resp = Invoke-WebRequest -Uri "http://127.0.0.1:8000/mcp" -Method POST -ContentType "application/json" -Body $initBody
+$SID = $resp.Headers["mcp-session-id"]
+$SID
+
+
+✅ Example output:
+
+8a4b1d92fa814fb2846f3a28efb2d2f3
+
+🔹 List Tools
+$headers = @{
+  "Content-Type"        = "application/json"
+  "Mcp-Session-Id"      = $SID
+  "Mcp-Protocol-Version"= "2025-03-26"
+}
+$listBody = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+Invoke-WebRequest -Uri "http://127.0.0.1:8000/mcp" -Method POST -Headers $headers -Body $listBody | Select-Object -ExpandProperty Content
+
+
+✅ Response:
+
+{
+  "jsonrpc": "2.0",
+  "result": {
+    "tools": [
+      {
+        "name": "get-weather",
+        "description": "Tool to get the weather for a city"
+      }
+    ]
+  },
+  "id": 2
+}
+
+🔹 Call the Weather Tool
+$callBody = '{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"get-weather","arguments":{"city":"Calgary"}}}'
+Invoke-WebRequest -Uri "http://127.0.0.1:8000/mcp" -Method POST -Headers $headers -Body $callBody | Select-Object -ExpandProperty Content
+
+
+✅ Response includes live Open-Meteo JSON weather data for your city.
+
+🧹 3. Stop the Server
+
+Return to the PowerShell window running Uvicorn and press:
+
+Ctrl + C
+
+🛠 Notes
+
+Make sure ports 8000 (or your chosen port) are free.
+
+Always call initialize first — later requests must include:
+
+Mcp-Session-Id header (from initialize)
+
+Mcp-Protocol-Version: 2025-03-26
+
+Works on Windows PowerShell, Windows Terminal, or any shell.
