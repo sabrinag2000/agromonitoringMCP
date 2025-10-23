@@ -1,9 +1,10 @@
+import os
 import uuid
 import json
 from typing import Any, Dict, List, Optional, Union
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import FastAPI, Header, Request, Response
 
 
 app = FastAPI(title="Python FastAPI MCP Server", version="1.0.0")
@@ -119,14 +120,32 @@ async def mcp_endpoint(
                 results.append(jsonrpc_error(msg_id, -32602, "Invalid params: 'city' required"))
                 continue
 
-            # Fetch geocoding and weather data
+            # Fetch geocoding and weather data via OpenWeather
             try:
+                api_key = os.getenv("OPENWEATHER_API_KEY")
+                if not api_key:
+                    results.append(
+                        jsonrpc_result(
+                            msg_id,
+                            {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": "OpenWeather API key missing. Set OPENWEATHER_API_KEY environment variable.",
+                                    }
+                                ]
+                            },
+                        )
+                    )
+                    continue
+
                 async with httpx.AsyncClient(timeout=20) as client:
                     geo_resp = await client.get(
-                        "https://geocoding-api.open-meteo.com/v1/search",
-                        params={"name": city, "count": 10, "language": "en", "format": "json"},
+                        "https://api.openweathermap.org/geo/1.0/direct",
+                        params={"q": city, "limit": 1, "appid": api_key},
                     )
                     if geo_resp.status_code != 200:
+                        detail = geo_resp.text
                         results.append(
                             jsonrpc_result(
                                 msg_id,
@@ -134,7 +153,7 @@ async def mcp_endpoint(
                                     "content": [
                                         {
                                             "type": "text",
-                                            "text": f"Geocoding request failed: {geo_resp.status_code}",
+                                            "text": f"Geocoding request failed: {geo_resp.status_code} {detail}",
                                         }
                                     ]
                                 },
@@ -143,7 +162,7 @@ async def mcp_endpoint(
                         continue
 
                     geo = geo_resp.json()
-                    if not geo.get("results"):
+                    if not isinstance(geo, list) or len(geo) == 0:
                         results.append(
                             jsonrpc_result(
                                 msg_id,
@@ -152,19 +171,37 @@ async def mcp_endpoint(
                         )
                         continue
 
-                    lat = geo["results"][0]["latitude"]
-                    lon = geo["results"][0]["longitude"]
+                    lat = geo[0].get("lat")
+                    lon = geo[0].get("lon")
+                    if lat is None or lon is None:
+                        results.append(
+                            jsonrpc_result(
+                                msg_id,
+                                {
+                                    "content": [
+                                        {"type": "text", "text": f"Geocoding response missing coordinates for {city}."}
+                                    ]
+                                },
+                            )
+                        )
+                        continue
 
                     weather_resp = await client.get(
-                        "https://api.open-meteo.com/v1/forecast",
+                        "https://api.openweathermap.org/data/2.5/weather",
                         params={
-                            "latitude": lat,
-                            "longitude": lon,
-                            "hourly": "temperature_2m",
-                            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,rain,showers,cloud_cover,apparent_temperature",
+                            "lat": lat,
+                            "lon": lon,
+                            "appid": api_key,
+                            "units": "metric",
                         },
                     )
                     if weather_resp.status_code != 200:
+                        try:
+                            err_payload = weather_resp.json()
+                            err_msg = err_payload.get("message", "")
+                        except json.JSONDecodeError:
+                            err_msg = weather_resp.text
+
                         results.append(
                             jsonrpc_result(
                                 msg_id,
@@ -172,7 +209,7 @@ async def mcp_endpoint(
                                     "content": [
                                         {
                                             "type": "text",
-                                            "text": f"Weather request failed: {weather_resp.status_code}",
+                                            "text": f"Weather request failed: {weather_resp.status_code} {err_msg}",
                                         }
                                     ]
                                 },
