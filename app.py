@@ -26,6 +26,28 @@ def filter_clear_scenes(ndvi_list, cloud_limit: float = 80.0):
         return []
     return [scene for scene in ndvi_list if scene.get("cl", 100) < cloud_limit]
 
+
+def parse_time(value: Union[int, str]) -> int:
+    """Accepts unix seconds or ISO date (YYYY-MM-DD or full ISO) and returns unix seconds."""
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        s = value.strip()
+        if s.isdigit():
+            return int(s)
+        # Try ISO parsing
+        from datetime import datetime
+        for fmt in (None, "%Y-%m-%d"):
+            try:
+                if fmt:
+                    dt = datetime.strptime(s, fmt)
+                else:
+                    dt = datetime.fromisoformat(s)
+                return int(dt.timestamp())
+            except Exception:
+                pass
+    raise ValueError("start/end must be unix seconds or ISO date string")
+
 def unix_now() -> int:
     return int(time.time())
 
@@ -168,6 +190,20 @@ async def mcp(
                             },
                             "required": ["polygon_id"]
                         }
+                    },
+                    {
+                        "name": "get-ndvi-history",
+                        "description": "Fetch NDVI history for a polygon id between start and end. Optionally filter clear scenes by cloud percent.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "polygon_id": {"type": "string"},
+                                "start": {"anyOf": [{"type": "integer"}, {"type": "string"}], "description": "unix seconds or ISO date"},
+                                "end": {"anyOf": [{"type": "integer"}, {"type": "string"}], "description": "unix seconds or ISO date"},
+                                "maxCloudPercent": {"type": "number", "default": 20, "description": "Keep scenes with cl < this percent"}
+                            },
+                            "required": ["polygon_id", "start", "end"]
+                        }
                     }
                 ]
             }))
@@ -176,37 +212,84 @@ async def mcp(
         if method == "tools/call":
             name = params.get("name")
             args = params.get("arguments") or {}
-            if name != "agro-ndvi-30d":
+            if name == "agro-ndvi-30d":
+                polygon_id = args.get("polygon_id")
+                if not polygon_id:
+                    results.append(jsonrpc_error(mid, -32602, "polygon_id required"))
+                    continue
+
+                api_key = os.getenv("AGROMONITORING_API_KEY")
+                if not api_key:
+                    results.append(jsonrpc_result(mid, {"content": [{"type": "text", "text": "Set AGROMONITORING_API_KEY"}]}))
+                    continue
+
+                start, end = last_15d()
+                center = load_center_from_file(polygon_id)
+
+                ndvi = await get_json(
+                    f"{API_BASE}/ndvi/history",
+                    {"polyid": polygon_id, "start": start, "end": end, "appid": api_key}
+                )
+
+                payload = {
+                    "polygon_id": polygon_id,
+                    "center": center,
+                    "window": {"start": start, "end": end},
+                    "ndvi_history": ndvi,
+                    "clear_scenes": filter_clear_scenes(ndvi, 20.0) if isinstance(ndvi, list) else []
+                }
+
+                results.append(jsonrpc_result(mid, {"content": [{"type": "json", "json": payload}]}))
+                continue
+
+            elif name == "get-ndvi-history":
+                polygon_id = args.get("polygon_id")
+                if not polygon_id:
+                    results.append(jsonrpc_error(mid, -32602, "polygon_id required"))
+                    continue
+                try:
+                    start = parse_time(args.get("start"))
+                    end = parse_time(args.get("end"))
+                except Exception as e:
+                    results.append(jsonrpc_error(mid, -32602, f"Invalid time: {e}"))
+                    continue
+                max_cloud = args.get("maxCloudPercent", 20)
+                try:
+                    cloud_limit = float(max_cloud)
+                except Exception:
+                    cloud_limit = 20.0
+
+                api_key = os.getenv("AGROMONITORING_API_KEY")
+                if not api_key:
+                    results.append(jsonrpc_result(mid, {"content": [{"type": "text", "text": "Set AGROMONITORING_API_KEY"}]}))
+                    continue
+
+                ndvi = await get_json(
+                    f"{API_BASE}/ndvi/history",
+                    {"polyid": polygon_id, "start": start, "end": end, "appid": api_key}
+                )
+
+                if isinstance(ndvi, dict) and ndvi.get("_error"):
+                    # propagate upstream error in structured form
+                    payload = {"polygon_id": polygon_id, "window": {"start": start, "end": end}, "error": ndvi}
+                    results.append(jsonrpc_result(mid, {"content": [{"type": "json", "json": payload}]}))
+                    continue
+
+                clear_items = filter_clear_scenes(ndvi, cloud_limit)
+                payload = {
+                    "polygon_id": polygon_id,
+                    "window": {"start": start, "end": end},
+                    "all_scenes_count": len(ndvi) if isinstance(ndvi, list) else 0,
+                    "clear_scenes_count": len(clear_items),
+                    "clear_scenes": clear_items,
+                    "all_scenes": ndvi,
+                }
+                results.append(jsonrpc_result(mid, {"content": [{"type": "json", "json": payload}]}))
+                continue
+
+            else:
                 results.append(jsonrpc_error(mid, -32601, "Tool not found"))
                 continue
-
-            polygon_id = args.get("polygon_id")
-            if not polygon_id:
-                results.append(jsonrpc_error(mid, -32602, "polygon_id required"))
-                continue
-
-            api_key = os.getenv("AGROMONITORING_API_KEY")
-            if not api_key:
-                results.append(jsonrpc_result(mid, {"content": [{"type": "text", "text": "Set AGROMONITORING_API_KEY"}]}))
-                continue
-
-            start, end = last_15d()
-            center = load_center_from_file(polygon_id)
-
-            ndvi = await get_json(
-                f"{API_BASE}/ndvi/history",
-                {"polyid": polygon_id, "start": start, "end": end, "appid": api_key}
-            )
-
-            payload = {
-                "polygon_id": polygon_id,
-                "center": center,
-                "window": {"start": start, "end": end},
-                "ndvi_history": ndvi
-            }
-
-            results.append(jsonrpc_result(mid, {"content": [{"type": "text", "text": json.dumps(payload)}]}))
-            continue
 
         results.append(jsonrpc_error(mid, -32601, "Method not found"))
 
