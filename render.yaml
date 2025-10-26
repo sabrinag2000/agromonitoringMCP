@@ -1,9 +1,13 @@
-services:
+  services:
   - type: web
-    name: mcp-fastapi
+    name: agromonitoring-mcp
     env: python
-    plan: free
-    buildCommand: ""
+    plan: free  # or starter for faster cold starts
+    buildCommand: pip install fastapi uvicorn httpx
     startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: AGROMONITORING_API_KEY
+        sync: false  # you’ll set this manually in Render dashboard
+      - key: PYTHON_VERSION
+        value: 3.11
     healthCheckPath: /
-    autoDeploy: true
